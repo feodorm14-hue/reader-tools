@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Конвертер книг для читалки</title>
+<style>
+  :root{
+    --bg:#0e1116; --card:#161b22; --line:#2a313c; --ink:#e6edf3;
+    --mut:#8b949e; --acc:#4cc2ff; --ok:#3fb950; --accink:#08233a;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;
+    background:var(--bg);color:var(--ink);line-height:1.5;
+    min-height:100vh;display:flex;flex-direction:column;align-items:center;
+    padding:24px 16px;
+  }
+  .wrap{width:100%;max-width:680px}
+  h1{font-size:24px;margin:0 0 4px}
+  .sub{color:var(--mut);font-size:14px;margin:0 0 24px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px;margin-bottom:18px}
+  .drop{
+    border:2px dashed var(--line);border-radius:12px;padding:38px 18px;text-align:center;
+    cursor:pointer;transition:.15s;
+  }
+  .drop:hover,.drop.over{border-color:var(--acc);background:#11202c}
+  .drop b{color:var(--acc)}
+  .drop small{display:block;color:var(--mut);margin-top:8px;font-size:13px}
+  input[type=file]{display:none}
+  .row{display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-top:16px}
+  label.opt{font-size:14px;color:var(--mut);display:flex;align-items:center;gap:7px}
+  input[type=number]{width:64px;background:#0d1117;border:1px solid var(--line);color:var(--ink);
+    border-radius:7px;padding:6px 8px;font-size:14px}
+  button{
+    background:var(--acc);color:var(--accink);border:0;border-radius:9px;
+    padding:11px 20px;font-size:15px;font-weight:600;cursor:pointer
+  }
+  button:disabled{opacity:.4;cursor:default}
+  button.ghost{background:transparent;color:var(--acc);border:1px solid var(--line)}
+  .status{font-size:14px;color:var(--mut);margin-top:14px;min-height:20px}
+  .status.ok{color:var(--ok)}
+  .status.err{color:#f85149}
+  pre{
+    background:#0d1117;border:1px solid var(--line);border-radius:10px;padding:14px;
+    max-height:260px;overflow:auto;white-space:pre-wrap;word-break:break-word;
+    font-size:13px;color:#c9d1d9;margin-top:0
+  }
+  .meta{font-size:13px;color:var(--mut);margin:2px 0 10px}
+  .hide{display:none}
+  a.dl{display:inline-block;text-decoration:none}
+  footer{color:var(--mut);font-size:12px;margin-top:8px;text-align:center}
+  code{background:#0d1117;padding:1px 6px;border-radius:5px;border:1px solid var(--line)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>📖 Конвертер книг для читалки</h1>
+  <p class="sub">EPUB · FB2 · TXT → чистый <code>.txt</code> для платы. Всё считается в браузере, ничего никуда не загружается.</p>
+
+  <div class="card">
+    <div class="drop" id="drop">
+      <div>Перетащи книгу сюда или <b>выбери файл</b></div>
+      <small>.epub · .fb2 · .fb2.zip · .txt</small>
+    </div>
+    <input type="file" id="file" accept=".epub,.fb2,.zip,.txt">
+
+    <div class="row">
+      <label class="opt"><input type="checkbox" id="optWrap"> переносить строки по</label>
+      <input type="number" id="optCols" value="60" min="20" max="120">
+      <span style="color:var(--mut);font-size:14px">симв.</span>
+    </div>
+    <div class="row">
+      <label class="opt"><input type="checkbox" id="optParas" checked> пустая строка между абзацами</label>
+    </div>
+    <div class="status" id="status"></div>
+  </div>
+
+  <div class="card hide" id="result">
+    <div class="meta" id="meta"></div>
+    <div class="row" style="margin-top:0;margin-bottom:14px">
+      <a class="dl" id="dlLink"><button id="dlBtn">⬇︎ Скачать .txt</button></a>
+      <button class="ghost" id="copyBtn">Скопировать</button>
+    </div>
+    <pre id="preview"></pre>
+  </div>
+
+  <footer>Книги читаются локально в браузере. Для EPUB/FB2.zip используется JSZip (CDN).</footer>
+</div>
+
+<!-- JSZip для распаковки epub и fb2.zip -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const drop=$('drop'), fileInput=$('file'), status=$('status');
+let outName='book.txt', outText='';
+
+drop.addEventListener('click', ()=>fileInput.click());
+['dragenter','dragover'].forEach(e=>drop.addEventListener(e,ev=>{ev.preventDefault();drop.classList.add('over');}));
+['dragleave','drop'].forEach(e=>drop.addEventListener(e,ev=>{ev.preventDefault();drop.classList.remove('over');}));
+drop.addEventListener('drop', ev=>{ if(ev.dataTransfer.files[0]) handle(ev.dataTransfer.files[0]); });
+fileInput.addEventListener('change', ()=>{ if(fileInput.files[0]) handle(fileInput.files[0]); });
+
+function setStatus(msg, cls=''){ status.textContent=msg; status.className='status '+cls; }
+
+// --- очистка html -> текст ---
+function htmlToText(html){
+  // убрать скрипты/стили
+  html = html.replace(/<(script|style)[\s\S]*?<\/\1>/gi,'');
+  // абзацы и переносы в маркеры
+  html = html.replace(/<\/(p|div|h[1-6]|li|br|section)>/gi,'\n');
+  html = html.replace(/<br\s*\/?>/gi,'\n');
+  html = html.replace(/<\/(p|div|h[1-6])>/gi,'\n\n');
+  // снять все теги
+  html = html.replace(/<[^>]+>/g,'');
+  // html-сущности
+  const ta=document.createElement('textarea'); ta.innerHTML=html; html=ta.value;
+  return html;
+}
+
+// --- нормализация текста ---
+function normalize(text){
+  text = text.replace(/\r\n?/g,'\n');
+  // схлопнуть 3+ переносов в 2
+  text = text.replace(/\n{3,}/g,'\n\n');
+  // убрать пробелы по краям строк
+  text = text.split('\n').map(s=>s.replace(/[ \t]+/g,' ').trim()).join('\n');
+  if(!$('optParas').checked){
+    text = text.replace(/\n{2,}/g,'\n');
+  }
+  // мягкий перенос по N символов
+  if($('optWrap').checked){
+    const cols=Math.max(20,Math.min(120,parseInt($('optCols').value)||60));
+    text = text.split('\n').map(line=>{
+      if(line.length<=cols) return line;
+      let out='',cur='';
+      for(const w of line.split(' ')){
+        if((cur+' '+w).trim().length>cols){ out+=(out?'\n':'')+cur; cur=w; }
+        else cur=(cur?cur+' ':'')+w;
+      }
+      return out+(out?'\n':'')+cur;
+    }).join('\n');
+  }
+  return text.trim()+'\n';
+}
+
+async function handle(file){
+  const name=file.name.toLowerCase();
+  outName=file.name.replace(/\.[^.]+$/,'')+'.txt';
+  setStatus('Читаю файл…');
+  try{
+    let raw='';
+    if(name.endsWith('.txt')){
+      raw = await readTextSmart(file);
+    } else if(name.endsWith('.fb2')){
+      raw = htmlToText(await readTextSmart(file));
+    } else if(name.endsWith('.epub') || name.endsWith('.zip') || name.endsWith('.fb2.zip')){
+      raw = await fromZip(file, name);
+    } else {
+      // попробуем как текст
+      raw = await readTextSmart(file);
+    }
+    outText = normalize(raw);
+    showResult();
+  }catch(err){
+    console.error(err);
+    setStatus('Ошибка: '+err.message, 'err');
+  }
+}
+
+// читаем текст, пытаясь угадать кодировку (utf-8, иначе windows-1251)
+async function readTextSmart(blob){
+  const buf = await blob.arrayBuffer();
+  let txt = new TextDecoder('utf-8').decode(buf);
+  // признак битой кодировки — много \uFFFD
+  const bad = (txt.match(/\uFFFD/g)||[]).length;
+  if(bad>5){
+    try{ txt = new TextDecoder('windows-1251').decode(buf); }catch(e){}
+  }
+  return txt;
+}
+
+async function fromZip(file, name){
+  setStatus('Распаковываю…');
+  const zip = await JSZip.loadAsync(file);
+
+  // FB2 внутри zip
+  const fb2name = Object.keys(zip.files).find(n=>n.toLowerCase().endsWith('.fb2'));
+  if(fb2name){
+    const buf = await zip.files[fb2name].async('arraybuffer');
+    let t = new TextDecoder('utf-8').decode(buf);
+    if((t.match(/\uFFFD/g)||[]).length>5) t = new TextDecoder('windows-1251').decode(buf);
+    return htmlToText(t);
+  }
+
+  // EPUB: читаем порядок глав из OPF (spine), иначе — все xhtml подряд
+  setStatus('Собираю главы EPUB…');
+  const opfName = Object.keys(zip.files).find(n=>n.toLowerCase().endsWith('.opf'));
+  let order=[];
+  if(opfName){
+    const opf = await zip.files[opfName].async('text');
+    const base = opfName.includes('/') ? opfName.replace(/[^/]+$/,'') : '';
+    // manifest: id -> href
+    const items={};
+    opf.replace(/<item\b[^>]*\bid="([^"]+)"[^>]*\bhref="([^"]+)"[^>]*>/gi,(m,id,href)=>{items[id]=href;return m;});
+    opf.replace(/<item\b[^>]*\bhref="([^"]+)"[^>]*\bid="([^"]+)"[^>]*>/gi,(m,href,id)=>{items[id]=href;return m;});
+    // spine: порядок idref
+    const refs=[...opf.matchAll(/<itemref\b[^>]*\bidref="([^"]+)"/gi)].map(m=>m[1]);
+    order = refs.map(id=>items[id]).filter(Boolean).map(h=>decodeURIComponent(base+h));
+  }
+  if(order.length===0){
+    order = Object.keys(zip.files)
+      .filter(n=>/\.(xhtml|html|htm)$/i.test(n))
+      .sort();
+  }
+  let all='';
+  for(const path of order){
+    const f = zip.files[path] || zip.files[Object.keys(zip.files).find(k=>k.endsWith(path))];
+    if(!f) continue;
+    const html = await f.async('text');
+    all += htmlToText(html) + '\n\n';
+  }
+  if(!all.trim()) throw new Error('не нашёл текст в EPUB');
+  return all;
+}
+
+function showResult(){
+  const kb=(outText.length/1024).toFixed(1);
+  $('meta').textContent = `Готово: ${outName} · ${kb} КБ · ${outText.length} символов`;
+  $('preview').textContent = outText.slice(0,4000) + (outText.length>4000?'\n\n…(превью обрезано)':'');
+  const blob = new Blob([outText], {type:'text/plain;charset=utf-8'});
+  const url = URL.createObjectURL(blob);
+  const link=$('dlLink'); link.href=url; link.download=outName;
+  $('result').classList.remove('hide');
+  setStatus('Готово! Скачай .txt и скинь на SD-карту.', 'ok');
+}
+
+$('copyBtn').addEventListener('click', async ()=>{
+  try{ await navigator.clipboard.writeText(outText); setStatus('Скопировано в буфер.', 'ok'); }
+  catch(e){ setStatus('Не удалось скопировать.', 'err'); }
+});
+</script>
+</body>
+</html>
