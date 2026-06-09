@@ -89,7 +89,11 @@
 </div>
 
 <!-- JSZip для распаковки epub и fb2.zip -->
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+drop.addEventListener('click', (e)=>{
+  e.preventDefault();
+  fileInput.click();
+});
+fileInput.addEventListener('click', (e)=>e.stopPropagation());
 <script>
 const $ = id => document.getElementById(id);
 const drop=$('drop'), fileInput=$('file'), status=$('status');
